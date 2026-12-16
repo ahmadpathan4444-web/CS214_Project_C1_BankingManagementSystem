@@ -76,6 +76,33 @@ class AVLTree {
         else n->right = insert(n->right, item);
         return rebalance(n);
     }
+    // Unlinks the smallest node of a subtree and returns the new subtree root
+    Node *detachMin(Node *n, Node *&smallest) {
+        if (!n->left) {
+            smallest = n;
+            return n->right;
+        }
+        n->left = detachMin(n->left, smallest);
+        return rebalance(n);
+    }
+    Node *remove(Node *n, int id) {
+        if (!n) return nullptr;
+        if (id < n->item->id) n->left = remove(n->left, id);
+        else if (id > n->item->id) n->right = remove(n->right, id);
+        else {
+            Node *l = n->left, *r = n->right;
+            delete n->item;
+            delete n;
+            count--;
+            if (!r) return l;
+            Node *successor;
+            r = detachMin(r, successor);
+            successor->left = l;
+            successor->right = r;
+            return rebalance(successor);
+        }
+        return rebalance(n);
+    }
     // Copies the users into an array in ID order
     void inorder(Node *n, User *list[], int &i) {
         if (!n) return;
@@ -86,6 +113,7 @@ class AVLTree {
 
 public:
     void insert(User *item) { root = insert(root, item); }
+    void remove(int id) { root = remove(root, id); }
     User *search(int id) {
         Node *n = root;
         while (n && n->item->id != id) n = id < n->item->id ? n->left : n->right;
@@ -104,6 +132,7 @@ public:
 // ==================== Database ====================
 AVLTree accounts;
 AVLTree admins;
+int nextId = 1001;
 
 Account *findAccount(int id) { return static_cast<Account*>(accounts.search(id)); }
 Admin *findAdmin(int id) { return static_cast<Admin*>(admins.search(id)); }
@@ -161,6 +190,31 @@ bool validDate(const string& d) {
 // ==================== FileHandler ====================
 const char *const DATA_FILE = "bank_data.txt";
 
+// N|nextAccountId|lastTxnId   D|admin   A|account   T|owner|txnId|from|to|amount|date
+void saveData() {
+    {                                             // keep a backup copy first
+        ifstream old(DATA_FILE);
+        ofstream backup("bank_data.bak");
+        backup << old.rdbuf();
+    }
+    ofstream out(DATA_FILE);
+    out << "N|" << nextId << "|0\n";
+    User **staff = admins.getAll();
+    for (int i = 0; i < admins.size(); i++)
+        out << "D|" << staff[i]->id << '|' << staff[i]->name << '|' << staff[i]->pin << '\n';
+    delete[] staff;
+
+    User **list = accounts.getAll();
+    for (int i = 0; i < accounts.size(); i++) {
+        Account &a = *static_cast<Account*>(list[i]);
+        out << "A|" << a.id << '|' << a.name << '|' << a.dob << '|' << a.type << '|'
+            << a.balance << '|' << a.active << '|' << a.pin << '\n';
+    }
+    delete[] list;
+    out.close();
+    if (!out) { cout << "  WARNING: could not save data!\n"; return; }
+}
+
 bool loadData() {
     ifstream in(DATA_FILE);
     if (!in) return false;
@@ -172,7 +226,9 @@ bool loadData() {
         stringstream ss(line);
         for (int n = 0; n < 8 && getline(ss, part, '|'); n++) f[n] = part;
         try {
-            if (f[0] == "D") {
+            if (f[0] == "N") {
+                nextId = stoi(f[1]);
+            } else if (f[0] == "D") {
                 Admin *d = new Admin;
                 d->id = stoi(f[1]); d->name = f[2]; d->pin = f[3];
                 admins.insert(d);
@@ -196,15 +252,77 @@ void showAccount(const Account& a) {
          << "   Status: " << (a.active ? "Active" : "Inactive") << "\n  DOB: " << a.dob
          << "   Age: " << ageFrom(a.dob) << "\n  Balance: Rs " << a.balance << '\n';
 }
+void changePin(string& pin) {
+    if (readLine("Current PIN: ") != pin) { cout << "  Wrong PIN.\n"; return; }
+    cout << "New ";
+    pin = readPin();
+    saveData();
+    cout << "  PIN changed.\n";
+}
+
 // ==================== AdminMenu ====================
-void adminMenu() {
+// ---------- Admin ----------
+void createAccount() {
+    Account *p = new Account;
+    Account &a = *p;
+    do a.name = readLine("Name: "); while (a.name.empty() || a.name.find('|') != string::npos);
     while (true) {
-        int c = readNumber("\n--- Admin ---\n3. Search account  0. Logout\nChoice: ", 0, 3);
+        a.dob = readLine("DOB (YYYY-MM-DD): ");
+        if (validDate(a.dob) && ageFrom(a.dob) >= 18) break;
+        cout << "  Invalid date, or holder is under 18.\n";
+    }
+    a.type = readNumber("1. Savings  2. Checking: ", 1, 2) == 1 ? "Savings" : "Checking";
+    long long first = (int)readNumber("Opening deposit: ", 0, LIMIT);
+    a.pin = readPin();
+    a.id = nextId++;
+    accounts.insert(p);
+    a.balance = first;
+    saveData();
+    cout << "  Account created. ID: " << a.id << '\n';
+}
+void printRow(const Account& a) {
+    cout << "  " << a.id << "  " << a.name << "  " << a.type << "  Rs " << a.balance
+         << (a.active ? "" : "  [Inactive]") << '\n';
+}
+void listById() {
+    User **list = accounts.getAll();
+    for (int i = 0; i < accounts.size(); i++) printRow(*static_cast<Account*>(list[i]));
+    delete[] list;
+}
+
+Account* askAccount() {
+    Account* a = findAccount(readNumber("Account ID: ", 1, 999999999));
+    if (!a) cout << "  Account not found.\n";
+    return a;
+}
+void adminMenu(int adminId) {
+    while (true) {
+        cout << "\n--- Admin ---\n1. Create account  2. Delete account  3. Search account\n"
+                "4. Activate/Deactivate  5. List by ID\n"
+                "9. Change PIN  0. Logout\n";
+        int c = readNumber("Choice: ", 0, 9);
         if (c == 0) return;
-        if (c != 3) continue;
-        Account *a = findAccount(readNumber("Account ID: ", 1, 999999999));
-        if (a) showAccount(*a);
-        else cout << "  Account not found.\n";
+        if (c == 1) createAccount();
+        else if (c >= 2 && c <= 4) {
+            Account* a = askAccount();
+            if (!a) continue;
+            showAccount(*a);
+            if (c == 3) continue;
+            else if (c == 4) {
+                a->active = !a->active;
+                saveData();
+                cout << "  Now " << (a->active ? "Active" : "Inactive") << ".\n";
+            } else {
+                cout << "  Pay out Rs " << a->balance << " to the holder before closing.\n";
+                if (readNumber("1. Delete  0. Cancel: ", 0, 1) == 1) {
+                    accounts.remove(a->id);
+                    saveData();
+                    cout << "  Deleted.\n";
+                }
+            }
+        }
+        else if (c == 5) listById();
+        else if (c == 9) changePin(findAdmin(adminId)->pin);
     }
 }
 
@@ -213,9 +331,10 @@ void holderMenu(int id) {
     while (true) {
         Account *a = findAccount(id);
         cout << "\n--- " << a->name << " ---\n";
-        int c = readNumber("1. Details  0. Logout\nChoice: ", 0, 1);
+        int c = readNumber("1. Details  8. Change PIN  0. Logout\nChoice: ", 0, 8);
         if (c == 0) return;
         if (c == 1) showAccount(*a);
+        else if (c == 8) changePin(a->pin);
     }
 }
 
@@ -228,12 +347,13 @@ void login(bool isAdmin) {
     if (ac && !ac->active) { cout << "  Account inactive. Contact the bank.\n"; return; }
     for (int tries = 3; tries > 0; tries--) {
         if (readLine("PIN: ") == (ad ? ad->pin : ac->pin)) {
-            if (isAdmin) adminMenu();
+            if (isAdmin) adminMenu(id);
             else holderMenu(id);
             return;
         }
         cout << "  Wrong PIN. Tries left: " << tries - 1 << '\n';
     }
+    if (ac) { ac->active = false; saveData(); cout << "  Account locked.\n"; }
 }
 
 int main() {
