@@ -6,6 +6,62 @@
 #include <sstream>
 using namespace std;
 
+// ==================== Transaction ====================
+// One record = one node of a doubly linked list. ID 0 means cash.
+class Transaction {
+public:
+    int transaction_id, sender, reciever, amount;
+    string date;                      // "YYYY-MM-DD HH:MM"
+    Transaction *next = nullptr, *previous = nullptr;
+    static inline int Count = 0;      // last transaction ID used
+
+    Transaction(int sender, int reciever, int amount, string date)
+        : sender(sender), reciever(reciever), amount(amount), date(date) {
+        transaction_id = ++Count;
+    }
+    void Print() const {
+        cout << "  #" << transaction_id << "  " << date
+             << "  From: " << (sender ? to_string(sender) : "CASH")
+             << "  To: " << (reciever ? to_string(reciever) : "CASH")
+             << "  Rs " << amount << endl;
+    }
+};
+
+// ==================== TransactionHistory ====================
+// Linked-list STACK: tail is the top (newest), head is the bottom (oldest).
+class Transaction_History {
+public:
+    Transaction *head = nullptr, *tail = nullptr;
+
+    Transaction_History() {}
+    Transaction_History(const Transaction_History&) = delete;
+    ~Transaction_History() {
+        Transaction *temp = head;
+        while (temp != nullptr) {
+            Transaction *next = temp->next;
+            delete temp;
+            temp = next;
+        }
+    }
+    void Push(Transaction *NN) {
+        if (tail == nullptr) {
+            head = tail = NN;
+        } else {
+            tail->next = NN;
+            NN->previous = tail;
+            tail = NN;
+        }
+    }
+    void List_Dump() const {          // full history, oldest first
+        if (head == nullptr) cout << "  No transactions." << endl;
+        for (Transaction *t = head; t != nullptr; t = t->next) t->Print();
+    }
+    void Last(int n) const {          // newest n, read from the top
+        if (tail == nullptr) cout << "  No transactions." << endl;
+        for (Transaction *t = tail; t != nullptr && n > 0; t = t->previous, n--) t->Print();
+    }
+};
+
 // ==================== Account ====================
 // Data shared by every user. The AVL tree stores User pointers.
 struct User {
@@ -20,6 +76,7 @@ struct Account : User {
     string dob, type;
     int balance = 0;
     bool active = true;
+    Transaction_History history;
 };
 
 // ==================== AVLTree ====================
@@ -198,7 +255,7 @@ void saveData() {
         backup << old.rdbuf();
     }
     ofstream out(DATA_FILE);
-    out << "N|" << nextId << "|0\n";
+    out << "N|" << nextId << '|' << Transaction::Count << '\n';
     User **staff = admins.getAll();
     for (int i = 0; i < admins.size(); i++)
         out << "D|" << staff[i]->id << '|' << staff[i]->name << '|' << staff[i]->pin << '\n';
@@ -209,6 +266,9 @@ void saveData() {
         Account &a = *static_cast<Account*>(list[i]);
         out << "A|" << a.id << '|' << a.name << '|' << a.dob << '|' << a.type << '|'
             << a.balance << '|' << a.active << '|' << a.pin << '\n';
+        for (Transaction *t = a.history.head; t != nullptr; t = t->next)
+            out << "T|" << a.id << '|' << t->transaction_id << '|' << t->sender << '|'
+                << t->reciever << '|' << t->amount << '|' << t->date << '\n';
     }
     delete[] list;
     out.close();
@@ -219,6 +279,7 @@ bool loadData() {
     ifstream in(DATA_FILE);
     if (!in) return false;
     string line;
+    int lastTxn = 0;
     while (getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
@@ -228,6 +289,7 @@ bool loadData() {
         try {
             if (f[0] == "N") {
                 nextId = stoi(f[1]);
+                lastTxn = stoi(f[2]);
             } else if (f[0] == "D") {
                 Admin *d = new Admin;
                 d->id = stoi(f[1]); d->name = f[2]; d->pin = f[3];
@@ -237,12 +299,19 @@ bool loadData() {
                 a->id = stoi(f[1]); a->name = f[2]; a->dob = f[3]; a->type = f[4];
                 a->balance = stoi(f[5]); a->active = f[6] == "1"; a->pin = f[7];
                 accounts.insert(a);
+            } else if (f[0] == "T") {
+                Account *a = findAccount(stoi(f[1]));
+                if (!a) continue;
+                Transaction *t = new Transaction(stoi(f[3]), stoi(f[4]), stoi(f[5]), f[6]);
+                t->transaction_id = stoi(f[2]);
+                a->history.Push(t);
             }
         } catch (...) {
             cout << "Bad line in data file: " << line << '\n';
             return false;
         }
     }
+    Transaction::Count = lastTxn;
     return true;
 }
 
@@ -258,6 +327,31 @@ void changePin(string& pin) {
     pin = readPin();
     saveData();
     cout << "  PIN changed.\n";
+}
+
+// Moves money and pushes the record on both users' history stacks
+bool moveMoney(int from, int to, int amount) {
+    Account *s = from ? findAccount(from) : nullptr;
+    Account *r = to ? findAccount(to) : nullptr;
+    if ((from && !s) || (to && !r) || (s && s->balance < amount)) return false;
+    if (r && r->balance > 2000000000 - amount) return false;      // prevent overflow
+    Transaction *record = new Transaction(from, to, amount, now());
+    if (s) {
+        s->balance -= amount;
+        s->history.Push(new Transaction(*record));
+    }
+    if (r) {
+        r->balance += amount;
+        r->history.Push(new Transaction(*record));
+    }
+    delete record;
+    return true;
+}
+
+void transact(int from, int to, int amount) {
+    if (!moveMoney(from, to, amount)) { cout << "  Transaction not possible (check balance).\n"; return; }
+    saveData();
+    cout << "  Done.\n";
 }
 
 // ==================== AdminMenu ====================
@@ -276,7 +370,7 @@ void createAccount() {
     a.pin = readPin();
     a.id = nextId++;
     accounts.insert(p);
-    a.balance = first;
+    if (first) moveMoney(0, a.id, first);
     saveData();
     cout << "  Account created. ID: " << a.id << '\n';
 }
@@ -307,7 +401,7 @@ void adminMenu(int adminId) {
             Account* a = askAccount();
             if (!a) continue;
             showAccount(*a);
-            if (c == 3) continue;
+            if (c == 3) a->history.Last(5);
             else if (c == 4) {
                 a->active = !a->active;
                 saveData();
@@ -330,10 +424,22 @@ void adminMenu(int adminId) {
 void holderMenu(int id) {
     while (true) {
         Account *a = findAccount(id);
-        cout << "\n--- " << a->name << " ---\n";
-        int c = readNumber("1. Details  8. Change PIN  0. Logout\nChoice: ", 0, 8);
+        cout << "\n--- " << a->name << " ---\n1. Details  2. Deposit  3. Withdraw  4. Transfer\n"
+                "5. Last 5 transactions  7. Full history  8. Change PIN  0. Logout\n";
+        int c = readNumber("Choice: ", 0, 8);
         if (c == 0) return;
         if (c == 1) showAccount(*a);
+        else if (c == 2) transact(0, id, readNumber("Amount: ", 1, LIMIT));
+        else if (c == 3) transact(id, 0, readNumber("Amount: ", 1, LIMIT));
+        else if (c == 4) {
+            int to = readNumber("Receiver ID: ", 1, 999999999);
+            Account *r = findAccount(to);
+            if (!r || !r->active || to == id) { cout << "  Invalid receiver.\n"; continue; }
+            cout << "  Receiver: " << r->name << '\n';
+            transact(id, to, readNumber("Amount: ", 1, LIMIT));
+        }
+        else if (c == 5) a->history.Last(5);
+        else if (c == 7) a->history.List_Dump();
         else if (c == 8) changePin(a->pin);
     }
 }
