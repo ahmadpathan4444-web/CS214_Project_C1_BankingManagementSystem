@@ -18,7 +18,6 @@ Admin: ID 1, PIN 1234. Account holder: ID 1001, PIN 1111.
 - Holder views account details
 - Create, delete, activate/deactivate and list accounts
 - Change PIN; account locks after 3 wrong tries
-- Changes are saved, with a backup in `bank_data.bak`
 
 ## Data structures and concepts
 - AVL tree (insert, search, four rotations): O(log n)
